@@ -14,10 +14,7 @@ using namespace std::chrono;
 
 const int iterationCount = 3;
 
-vector<int> coresNumbers = {
-     0, 4, // one L2-cache
-     1, 5 // other L2-cache
-};
+vector<int> coresNumbers = {10, 11, 12, 13, 14, 15, 16, 17, 18, 19};
 
 void executeJob(Job* job, pthread_barrier_t* barrier) {
 pthread_barrier_wait(barrier);
