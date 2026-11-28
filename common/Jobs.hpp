@@ -56,6 +56,8 @@ public:
 // ============================================================================
 class MklErfJob : public Job {
 private:
+    static constexpr long SCALED_SIZE_FACTOR = 1000;
+
     double* x;
     double* y;
 
@@ -69,7 +71,7 @@ public:
     MklErfJob(const MklErfJob &job) { x = job.x; y = job.y; }
 
     static MklErfJob* create(int size) {
-        long scaledSize = size * 1000000;
+        long scaledSize = size * SCALED_SIZE_FACTOR;
         double* x = (double*)mkl_malloc(scaledSize * sizeof(double), 64);
         double* y = (double*)mkl_malloc(scaledSize * sizeof(double), 64);
 
@@ -93,7 +95,7 @@ public:
         return 100;
     }
 
-    int getSize() { return size / 1000000; }
+    int getSize() { return size / SCALED_SIZE_FACTOR; }
     string getType() { return "ERF"; }
     Job* copy() { return MklErfJob::create(getSize()); }
 
@@ -111,6 +113,8 @@ public:
 // ============================================================================
 class MklTgammaJob : public Job {
 private:
+    static constexpr long SCALED_SIZE_FACTOR = 100;
+
     double* x;
     double* y;
 
@@ -124,7 +128,7 @@ public:
     MklTgammaJob(const MklTgammaJob &job) { x = job.x; y = job.y; }
 
     static MklTgammaJob* create(int size) {
-        long scaledSize = size * 100000;
+        long scaledSize = size * SCALED_SIZE_FACTOR;
         double* x = (double*)mkl_malloc(scaledSize * sizeof(double), 64);
         double* y = (double*)mkl_malloc(scaledSize * sizeof(double), 64);
 
@@ -147,7 +151,7 @@ public:
         return 100;
     }
 
-    int getSize() { return size / 100000; }
+    int getSize() { return size / SCALED_SIZE_FACTOR; }
     string getType() { return "TGAMMA"; }
     Job* copy() { return MklTgammaJob::create(getSize()); }
 
@@ -164,6 +168,8 @@ public:
 // ============================================================================
 class MklPowJob : public Job {
 private:
+    static constexpr long SCALED_SIZE_FACTOR = 1000;
+
     double* a; // основание
     double* b; // показатель степени
     double* y; // результат
@@ -179,7 +185,7 @@ public:
     MklPowJob(const MklPowJob &job) { a = job.a; b = job.b; y = job.y; }
 
     static MklPowJob* create(int size) {
-        long scaledSize = size * 1000000;
+        long scaledSize = size * SCALED_SIZE_FACTOR;
         double* a = (double*)mkl_malloc(scaledSize * sizeof(double), 64);
         double* b = (double*)mkl_malloc(scaledSize * sizeof(double), 64);
         double* y = (double*)mkl_malloc(scaledSize * sizeof(double), 64);
@@ -206,7 +212,7 @@ public:
         return 100;
     }
 
-    int getSize() { return size / 1000000; }
+    int getSize() { return size / SCALED_SIZE_FACTOR; }
     string getType() { return "POW"; }
     Job* copy() { return MklPowJob::create(getSize()); }
 
