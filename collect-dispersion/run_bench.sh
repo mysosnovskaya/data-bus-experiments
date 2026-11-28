@@ -27,8 +27,7 @@ do
     
 #    perf stat -e "$EVENTS" ./a.out --type "$TYPE" --size "$SIZE" --cores "$CORES"
     numactl --cpunodebind=1 --membind=1 \
-        ./a.out --type "$TYPE" --size "$SIZE" --cores "$CORES" \
-        2>&1 | tee -a "$LOG"
+        ./a.out --type "$TYPE" --size "$SIZE" --cores "$CORES"
 
     echo ""
     # Небольшая пауза в 1 секунду, чтобы система успела сбросить кэши и остыть
