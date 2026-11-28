@@ -225,6 +225,8 @@ public:
 
 class MklSqrtJob : public Job {
 private:
+    static constexpr long SCALED_SIZE_FACTOR = 10000;
+
     double* x;
 
 public:
@@ -236,7 +238,7 @@ public:
     MklSqrtJob(const MklSqrtJob &job) { x = job.x; }
 
     static MklSqrtJob* create(int size) {
-        long scaledSize = size * 1000000;
+        long scaledSize = size * SCALED_SIZE_FACTOR;
         double* x = (double*)mkl_malloc(scaledSize * sizeof(double), 64);
 
         // sqrt требует x >= 0; заодно прогреваем память
@@ -264,7 +266,7 @@ public:
     }
 
 
-    int getSize() { return size / 1000000; }
+    int getSize() { return size / SCALED_SIZE_FACTOR; }
     string getType() { return "SQRTX"; }
     Job* copy() { return MklSqrtJob::create(getSize()); }
 
@@ -275,6 +277,8 @@ public:
 
 class MklCopyJob : public Job {
 private:
+    static constexpr long SCALED_SIZE_FACTOR = 10000;
+
     double* x;
     double* y;
 
@@ -289,7 +293,7 @@ public:
     MklCopyJob(const MklCopyJob &job) {x = job.x; y = job.y; }
 
     static MklCopyJob* create(int size) {
-        long scaledSize = size * 1000000;
+        long scaledSize = size * SCALED_SIZE_FACTOR;
         double* x = (double*)mkl_malloc(scaledSize * sizeof(double), 64);
         double* y = (double*)mkl_malloc(scaledSize * sizeof(double), 64);
 
@@ -323,7 +327,7 @@ public:
     }
 
     int getSize() {
-        return size / 1000000;
+        return size / SCALED_SIZE_FACTOR;
     }
 
     string getType() {
@@ -342,6 +346,8 @@ public:
 
 class MklSumJob : public Job {
 private:
+    static constexpr long SCALED_SIZE_FACTOR = 10000;
+
     double* x;
 
 public:
@@ -353,7 +359,7 @@ public:
     MklSumJob(const MklSumJob &job) {x = job.x; }
 
     static MklSumJob* create(int size) {
-        long scaledSize = size * 1000000;
+        long scaledSize = size * SCALED_SIZE_FACTOR;
         double* x = (double*)mkl_malloc(scaledSize * sizeof(double), 64);
 
         for (int i = 0; i < scaledSize; i++) {
@@ -380,7 +386,7 @@ public:
     }
 
     int getSize() {
-        return size / 1000000;
+        return size / SCALED_SIZE_FACTOR;
     }
 
     string getType() {
@@ -398,6 +404,8 @@ public:
 
 class MklXpyJob : public Job {
 private:
+    static constexpr long SCALED_SIZE_FACTOR = 10000;
+
     double* x;
     double* y;
 
@@ -411,7 +419,7 @@ public:
     MklXpyJob(const MklXpyJob &job) {x = job.x; y = job.y; }
 
     static MklXpyJob* create(int size) {
-        long scaledSize = size * 1000000;
+        long scaledSize = size * SCALED_SIZE_FACTOR;
         double* x = (double*)mkl_malloc(scaledSize * sizeof(double), 64);
         double* y = (double*)mkl_malloc(scaledSize * sizeof(double), 64);
 
@@ -440,7 +448,7 @@ public:
     }
 
     int getSize() {
-        return size / 1000000;
+        return size / SCALED_SIZE_FACTOR;
     }
 
     string getType() {
@@ -459,6 +467,8 @@ public:
 
 class MklDotJob : public Job {
 private:
+    static constexpr long SCALED_SIZE_FACTOR = 10000;
+
     double* x;
     double* y;
     volatile double dummy_res; // volatile предотвратит вырезание компилятором
@@ -474,7 +484,7 @@ public:
     MklDotJob(const MklDotJob &job) { x = job.x; y = job.y; dummy_res = job.dummy_res; }
 
     static MklDotJob* create(int size) {
-        long scaledSize = size * 1000000;
+        long scaledSize = size * SCALED_SIZE_FACTOR;
         double* x = (double*)mkl_malloc(scaledSize * sizeof(double), 64);
         double* y = (double*)mkl_malloc(scaledSize * sizeof(double), 64);
 
@@ -503,7 +513,7 @@ public:
     }
 
     int getSize() {
-        return size / 1000000;
+        return size / SCALED_SIZE_FACTOR;
     }
 
     string getType() {
