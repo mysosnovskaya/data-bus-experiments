@@ -3,12 +3,12 @@
 # Проверяем, что переданы аргументы
 if [ "$#" -lt 2 ]; then
     echo "Использование: $0 <TYPE1> <SIZE1> <SIZE2>... <TYPE2> <SIZE1>..."
-    echo "Пример: $0 SUM 60 84 MUL 600 660 720"
+    echo "Пример: $0 SUM 47880 68040 COPY 17640 27720 37800"
     exit 1
 fi
 
 # Создаем папку для результатов, если её нет
-OUTPUT_DIR="output"
+OUTPUT_DIR="output_$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$OUTPUT_DIR"
 
 CURRENT_TYPE=""
@@ -48,7 +48,7 @@ do
             
             echo ""
             echo "Тестирование для $CURRENT_TYPE ($SIZE) завершено!"
-        } > "$TARGET_FILE" 2>&1
+        } 2>&1 | tee "$TARGET_FILE"
         
         # Небольшая пауза, чтобы остудить ядра
         sleep 3

@@ -3,28 +3,33 @@
 # Проверяем, что переданы оба аргумента
 if [ "$#" -ne 2 ]; then
     echo "Использование: $0 <TYPE> <SIZE>"
-    echo "Пример: $0 SUM 120"
+    echo "Пример: $0 SUM 2520"
     exit 1
 fi
 
 TYPE=$1
 SIZE=$2
-EVENTS="LLC-loads,LLC-load-misses,LLC-stores,LLC-store-misses"
+# TODO: эти события не поддерживаются на Intel Xeon Silver 4210 - заменить эквивалентными?
+#EVENTS="LLC-loads,LLC-load-misses,LLC-stores,LLC-store-misses"
 
 echo "=========================================================="
 echo "Запуск серии тестов для типа: $TYPE, размер: $SIZE"
 echo "=========================================================="
 echo ""
 
-# Цикл по количеству ядер от 1 до 4
-for CORES in {1..4}
+# Цикл по количеству ядер от 1 до 10
+for CORES in {1..10}
 do
     echo "----------------------------------------------------------"
     echo "Шаг: Запуск на $CORES ядр(ах/е)..."
+    echo "Время: $(date)"
     echo "----------------------------------------------------------"
     
-    perf stat -e "$EVENTS" ./a.out --type "$TYPE" --size "$SIZE" --cores "$CORES"
-    
+#    perf stat -e "$EVENTS" ./a.out --type "$TYPE" --size "$SIZE" --cores "$CORES"
+    numactl --cpunodebind=1 --membind=1 \
+        ./a.out --type "$TYPE" --size "$SIZE" --cores "$CORES" \
+        2>&1 | tee -a "$LOG"
+
     echo ""
     # Небольшая пауза в 1 секунду, чтобы система успела сбросить кэши и остыть
     sleep 1 
@@ -32,4 +37,5 @@ done
 
 echo "=========================================================="
 echo "Тестирование для $TYPE ($SIZE) завершено!"
+echo "Время: $(date)"
 echo "=========================================================="
