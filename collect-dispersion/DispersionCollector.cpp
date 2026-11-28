@@ -126,14 +126,14 @@ int main(int argc, char* argv[]) {
     cout << "Starting execution: " << cores << "x [" << jobs[0]->getJobId() << "]" << endl;
 
     // Запуск эксперимента
-    run(jobs);
+    long avg_time = run(jobs);
 
     // Освобождение памяти
     for (Job* job : jobs) {
         delete job;
     }
 
-    cout << "execution completed" << endl;
+    cout << "execution completed: " << cores << ";" << size << ";" << type << ";" << avg_time << ";" << endl;
 
     return 0;
 }
