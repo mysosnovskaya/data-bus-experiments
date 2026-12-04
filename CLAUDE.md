@@ -30,9 +30,9 @@ cd tbb-runner-project && bash compile-def.sh
 cd tbb-parallel-runner && bash compile-def.sh
 ./a.out <projects_dir> <results_file> > run.log
 
-# Jobs one at a time (single-threaded TBB graph), each MKL call parallelized by MKL's OpenMP layer
+# TBB flow graph between jobs + MKL TBB threading layer (libmkl_tbb_thread) inside each call, one shared 4-worker arena
 cd tbb-mkl-runner && bash compile-def.sh
-bash run.sh <projects_dir> <results_file> [--no-dynamic] > run.log   # run.sh sets OMP_PLACES/OMP_PROC_BIND; a.out refuses to run without them
+bash run.sh <projects_dir> <results_file> > run.log
 
 # Co-run slowdown measurement for job mixes
 cd config-runner && bash compile-def.sh

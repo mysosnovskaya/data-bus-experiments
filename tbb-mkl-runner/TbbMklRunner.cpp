@@ -1,43 +1,45 @@
 // ============================================================================
-// TbbMklRunner — распараллеливание ВНУТРИ работы отдано oneMKL, oneTBB однопоточный.
+// TbbMklRunner — параллельность МЕЖДУ работами даёт oneTBB, ВНУТРИ работы — oneMKL,
+// и оба работают на ОДНОМ планировщике TBB (MKL слинкован с libmkl_tbb_thread).
 //
 // Программе передаётся только ЗАДАЧА: список работ и частичный порядок (DEPS).
-// Секции ORDER/MODES игнорируются.
+// Секции ORDER/MODES игнорируются — всё решают рантаймы.
 //
-// Кто что делает:
-//   1) МЕЖДУ работами — oneTBB flow graph (узел на работу, рёбра из DEPS), но в
-//      ОДНОМ потоке: global_control(max_allowed_parallelism = 1) и арена на 1 слот,
-//      которую занимает главный поток. Граф лишь соблюдает частичный порядок;
-//      работы идут строго одна за другой, одновременно не исполняются никогда.
-//   2) ВНУТРИ работы — сам oneMKL. Каждая из 100 итераций — ОДИН вызов MKL на
-//      весь массив (vdErf(n, x, y), cblas_daxpy(n, ...) и т.д.), а на сколько
-//      потоков его разрезать, решает многопоточный слой MKL. Никакого
-//      parallel_for с нашей стороны нет.
+// Это идиоматичный способ сочетать TBB-приложение с многопоточным MKL:
+//   1) МЕЖДУ работами — flow graph (узел на работу, рёбра из DEPS) в арене на 4
+//      счётных воркера. Готовые работы разных цепочек идут одновременно.
+//   2) ВНУТРИ работы — каждая из 100 итераций это ОДИН вызов MKL на весь массив
+//      (vdTGamma(n, x, y), cblas_dcopy(n, ...) и т.д.). TBB-слой MKL сам режет
+//      вызов через tbb::parallel_for в ТЕКУЩЕЙ арене — то есть в нашей, теми же
+//      4 воркерами. Свободный воркер забирает куски той работы, где они есть.
+//      Переподписки нет: потоков всегда ровно 4, своих потоков MKL не создаёт.
 //
-// Почему слой MKL — OpenMP (libmkl_gnu_thread), а не TBB (libmkl_tbb_thread):
-// TBB-слой MKL берёт потоки из арены вызывающего потока, а у нас TBB намеренно
-// ограничен одним потоком — MKL тоже получил бы ровно один. OpenMP-слой от
-// ограничений TBB не зависит. Переподписки нет: в каждый момент идёт только
-// одна работа, значит и только одна OpenMP-команда.
+// Отличие от tbb-parallel-runner: там вызов режем мы (parallel_for + executeRange
+// по кускам), здесь нарезку и гранулярность выбирает MKL.
 //
-// ПРИВЯЗКА К ЯДРАМ. Главный поток (он же мастер OpenMP-команды) — ядро 0.
-// Остальные потоки MKL создаёт рантайм OpenMP; привязываются они стандартными
-// переменными окружения, которые выставляет run.sh:
-//     OMP_PLACES="{0},{1},{4},{5}"  OMP_PROC_BIND=close  OMP_NUM_THREADS=4
-// Переменные читаются рантаймом ДО main, поэтому задать их из программы нельзя —
-// без них программа отказывается запускаться (см. --no-checks).
-// Перед серией идёт самопроверка: прогревочный вызов MKL, затем по /proc
-// печатается каждый поток процесса, его привязка и потреблённое CPU-время.
-// Если какой-то поток не прибит к одному из ядер {0,1,4,5} или два активных
-// потока делят ядро — запуск прерывается, а не тратит часы на кривой замер.
+// ИЗОЛЯЦИЯ. Тело работы обёрнуто в this_task_arena::isolate. Без неё воркер,
+// ждущий окончания своего вызова MKL, может «украсть» задачу ДРУГОГО узла графа
+// (целую работу другой цепочки) и выполнить её прямо на своём стеке — тогда
+// текущая работа не завершится, пока не кончится чужая. Изоляция запрещает
+// ждущему потоку брать чужие задачи, но не мешает другим воркерам помогать ему.
 //
-// ЛОГИ: формат строк started/done совместим с tbb-parallel-runner. По каждой
-// работе печатается фактический параллелизм (CPU-время процесса / время работы)
-// и доля CPU-времени по ядрам (по потокам, прибитым к ядрам). В CPU-время входит
-// и короткое spin-ожидание потоков OpenMP между вызовами — это нормально.
+// Привязка к ядрам — как в tbb-parallel-runner: наблюдатель арены сажает поток
+// слота i на CORE_NUMBERS[i-1]; главный поток спит на future на ядре сокета 1.
+//
+// САМОПРОВЕРКА перед серией: для каждого типа работы — ускорение вызова MKL на
+// 4 воркерах относительно одного потока (вложенная арена на 1 слот). Это сразу
+// показывает, какие функции TBB-слой MKL параллелит и выигрывают ли они от этого.
+// Затем по /proc печатаются потоки процесса и их привязка; если активный поток
+// не прибит к счётному ядру или два активных потока делят ядро — запуск прерывается.
+//
+// ЛОГИ: строки started/done совместимы по началу с tbb-parallel-runner. Как MKL
+// поделил ОДНУ работу, снаружи не видно (это чёрный ящик). Поэтому в done
+// печатается: время, со сколькими работами она пересекалась, и занятость каждого
+// ядра за это время — суммарно по всем работам, шедшим в этот интервал.
 // ============================================================================
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -45,6 +47,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <map>
 #include <set>
@@ -67,8 +70,6 @@
 // mkl_service.h с ними конфликтует. Сигнатуры совпадают с mkl_service.h.
 extern "C" {
     int  MKL_Get_Max_Threads(void);
-    int  MKL_Get_Dynamic(void);
-    void MKL_Set_Dynamic(int flag);
     void MKL_Get_Version_String(char* buf, int len);
 }
 
@@ -80,6 +81,7 @@ namespace fs = std::filesystem;
 // --- топология: 4 счётных ядра одного сокета (пары {0,4} и {1,5} делят L2) ---
 static const int N_CORES = 4;
 static const int CORE_NUMBERS[N_CORES] = {0, 1, 4, 5};
+static const int ORCHESTRATOR_CORE = 6;        // главный поток, сокет 1, не считает
 static const int ITERATION_COUNT = 1;          // прогонов каждого примера
 
 static long long nowMs() {
@@ -101,9 +103,23 @@ static int coreIndex(int core) {
 }
 
 // ---------------------------------------------------------------------------
+// Наблюдатель арены: поток, занявший слот i, садится на CORE_NUMBERS[i-1].
+// Слот 0 зарезервирован под внешний поток (он в арену не входит).
+// ---------------------------------------------------------------------------
+class PinningObserver : public tbb::task_scheduler_observer {
+public:
+    explicit PinningObserver(tbb::task_arena& arena) : tbb::task_scheduler_observer(arena) {
+        observe(true);
+    }
+
+    void on_scheduler_entry(bool) override {
+        int slot = tbb::this_task_arena::current_thread_index();
+        if (slot >= 1 && slot <= N_CORES) pinThisThreadTo(CORE_NUMBERS[slot - 1]);
+    }
+};
+
+// ---------------------------------------------------------------------------
 // Снимок потоков процесса из /proc: CPU-время, последний CPU, привязка.
-// Потоки MKL/OpenMP нам не принадлежат (pthread-хэндлов нет), поэтому смотрим
-// на них снаружи, как это сделал бы top/ps.
 // ---------------------------------------------------------------------------
 struct ThreadInfo {
     long long cpuNs = 0;     // суммарное время на CPU
@@ -158,14 +174,22 @@ static map<int, ThreadInfo> snapshotThreads() {
     return result;
 }
 
-static long long processCpuNs() {
-    rusage usage;
-    getrusage(RUSAGE_SELF, &usage);
-    return (usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000000000LL
-         + (usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) * 1000LL;
+// CPU-время каждого счётного ядра между двумя снимками (по потокам, прибитым к ядру).
+static void cpuByCore(const map<int, ThreadInfo>& before, const map<int, ThreadInfo>& after,
+                      long long byCore[N_CORES], long long& other) {
+    for (int i = 0; i < N_CORES; i++) byCore[i] = 0;
+    other = 0;
+    for (const auto& [tid, info] : after) {
+        auto it = before.find(tid);
+        long long delta = info.cpuNs - (it != before.end() ? it->second.cpuNs : 0);
+        if (delta <= 0) continue;
+        int idx = coreIndex(info.boundCore);
+        if (idx >= 0) byCore[idx] += delta;
+        else if (info.boundCore != ORCHESTRATOR_CORE) other += delta;
+    }
 }
 
-// Какие библиотеки MKL / OpenMP / TBB реально загружены (по /proc/self/maps).
+// Какие библиотеки MKL / TBB / OpenMP реально загружены (по /proc/self/maps).
 static set<string> loadedRuntimeLibs() {
     set<string> libs;
     ifstream maps("/proc/self/maps");
@@ -230,7 +254,7 @@ static Project parseProject(const string& path, const string& name) {
                 project.deps.push_back({from, to});
             }
         } else {
-            // секции ORDER/MODES игнорируем: порядок — граф, параллельность — MKL
+            // секции ORDER/MODES игнорируем: здесь всё решают TBB и MKL
             string rest;
             getline(in, rest);
         }
@@ -238,69 +262,74 @@ static Project parseProject(const string& path, const string& name) {
     return project;
 }
 
+// Счётчики для «со сколькими работами пересеклась»: работа X пересекается со
+// всеми, кто стартовал до конца X и не закончился до начала X.
+static atomic<int> g_started{0};
+static atomic<int> g_finished{0};
+
 // ---------------------------------------------------------------------------
 // Выполнение одной работы: 100 итераций, каждая — один вызов MKL на весь массив.
-// executeRange(0, n, it) — ровно тот же вызов, что в tbb-parallel-runner делает
-// каждый кусок parallel_for, только здесь диапазон целый и режет его MKL.
+// executeRange(0, n, it) — тот же вызов MKL, что в tbb-parallel-runner делает
+// каждый кусок parallel_for, только диапазон целый и режет его сам MKL.
 // ---------------------------------------------------------------------------
 static void runJobMkl(const string& type, int size, int jobId) {
     printf("job %d_%s_%d started %lld\n", jobId, type.c_str(), size, nowMs());
+    int finishedBeforeMe = g_finished.load();
+    g_started++;
 
     Job* job = makeJob(type, size);              // выделение и заполнение — однопоточно
     long scaledSize = job->getScaledSize();
 
     map<int, ThreadInfo> before = snapshotThreads();
-    long long cpuBefore = processCpuNs();
     auto wallStart = steady_clock::now();
 
-    for (int iteration = 0; iteration < Job::ITERATION_COUNT; iteration++) {
-        job->executeRange(0, scaledSize, iteration);
-    }
+    tbb::this_task_arena::isolate([&] {
+        for (int iteration = 0; iteration < Job::ITERATION_COUNT; iteration++) {
+            job->executeRange(0, scaledSize, iteration);
+        }
+    });
 
     double wallMs = duration<double, milli>(steady_clock::now() - wallStart).count();
-    long long cpuAfter = processCpuNs();
     map<int, ThreadInfo> after = snapshotThreads();
+    int overlaps = g_started.load() - finishedBeforeMe - 1;
+    g_finished++;
     delete job;
 
-    // CPU-время по ядрам: дельта каждого живого потока, отнесённая к его ядру
-    long long byCore[N_CORES] = {0, 0, 0, 0};
-    long long other = 0, total = 0;
-    int threadsUsed = 0;
-    for (const auto& [tid, info] : after) {
-        auto it = before.find(tid);
-        long long delta = info.cpuNs - (it != before.end() ? it->second.cpuNs : 0);
-        if (delta <= 0) continue;
-        total += delta;
-        if (delta > wallMs * 1e6 * 0.01) threadsUsed++;     // >1% времени работы
-        int idx = coreIndex(info.boundCore);
-        if (idx >= 0) byCore[idx] += delta; else other += delta;
-    }
-    double parallelism = wallMs > 0 ? (double) (cpuAfter - cpuBefore) / 1e6 / wallMs : 1.0;
+    long long byCore[N_CORES];
+    long long other;
+    cpuByCore(before, after, byCore, other);
 
-    printf("job %d_%s_%d done %lld | время %.0f ms | параллелизм %.2f | потоков %d | доли:",
-           jobId, type.c_str(), size, nowMs(), wallMs, parallelism, threadsUsed);
+    printf("job %d_%s_%d done %lld | время %.0f ms | пересекалась с %d работами | занятость ядер (все работы вместе):",
+           jobId, type.c_str(), size, nowMs(), wallMs, overlaps);
     for (int i = 0; i < N_CORES; i++) {
-        double share = total > 0 ? (double) byCore[i] / total * 100.0 : 0.0;
-        printf(" слот%d(ядро%d)=%.0f%%", i, CORE_NUMBERS[i], share);
+        double busy = wallMs > 0 ? (double) byCore[i] / 1e6 / wallMs * 100.0 : 0.0;
+        printf(" слот%d(ядро%d)=%.0f%%", i, CORE_NUMBERS[i], busy);
     }
     if (other > 0) {
-        printf(" вне_счётных_ядер=%.0f%%  <<< ВНИМАНИЕ", (double) other / total * 100.0);
+        printf(" вне_счётных_ядер=%.0f ms  <<< ВНИМАНИЕ", other / 1e6);
     }
     printf("\n");
 }
 
 // ---------------------------------------------------------------------------
-// Граф работ: узел на работу, рёбра из DEPS. Исполняется в однопоточной арене
-// главным потоком (arena.execute), поэтому работы идут строго последовательно.
+// Граф работ: узел на работу, рёбра из DEPS. Порядок и одновременность выбирает
+// планировщик — приоритетов и подсказок не задаётся.
 // ---------------------------------------------------------------------------
 static double runGraph(const Project& project, tbb::task_arena& arena) {
     int jobCount = (int) project.jobs.size();
     double elapsedMs = 0.0;
+    g_started = 0;
+    g_finished = 0;
 
-    arena.execute([&] {
+    promise<void> done;
+    future<void> finished = done.get_future();
+
+    // Граф СТРОИТСЯ И ИСПОЛНЯЕТСЯ ВНУТРИ АРЕНЫ: объект graph привязывается к арене
+    // создавшего его потока (см. tbb-parallel-runner).
+    arena.enqueue([&] {
         auto t0 = steady_clock::now();
 
-        graph g;                                     // граф привязывается к этой арене
+        graph g;
         broadcast_node<continue_msg> start(g);
         vector<continue_node<continue_msg>*> nodes(jobCount);
 
@@ -326,54 +355,98 @@ static double runGraph(const Project& project, tbb::task_arena& arena) {
 
         elapsedMs = duration<double, milli>(steady_clock::now() - t0).count();
         for (int i = 0; i < jobCount; i++) delete nodes[i];
+        done.set_value();
     });
+    finished.wait();
     return elapsedMs;
 }
 
 // ---------------------------------------------------------------------------
-// Самопроверка: прогревочный вызов MKL, затем таблица потоков процесса.
+// Самопроверка. Для каждого типа работы: 5 вызовов MKL в однопоточной вложенной
+// арене и 5 вызовов в нашей арене на 4 воркера -> ускорение. Затем таблица потоков.
 // Возвращает false, если привязка потоков нарушена.
 // ---------------------------------------------------------------------------
-static bool selfCheck() {
-    const long n = 4000000;
-    double* x = (double*) mkl_malloc(n * sizeof(double), 64);
-    double* y = (double*) mkl_malloc(n * sizeof(double), 64);
-    for (long i = 0; i < n; i++) { x[i] = (double) (i % 6000) * 0.001 - 3.0; y[i] = 0.0; }
+static bool selfCheck(tbb::task_arena& arena) {
+    struct CheckCase { const char* type; int size; };
+    static const CheckCase cases[] = {
+        {"ERF", 2}, {"TGAMMA", 12}, {"POW", 2}, {"SQRTX", 4},
+        {"COPY", 8}, {"SUM", 8}, {"XPY", 8}, {"DOT", 8},
+    };
+    const int calls = 5;
 
-    vdErf((int) n, x, y);                            // поднять потоки OpenMP заранее
+    printf("Самопроверка: ускорение вызова MKL на %d воркерах относительно 1 потока (по %d вызовов)\n",
+           N_CORES, calls);
+    bool vmlParallel = true;
     map<int, ThreadInfo> before = snapshotThreads();
-    long long cpuBefore = processCpuNs();
-    auto t0 = steady_clock::now();
-    for (int i = 0; i < 30; i++) vdErf((int) n, x, y);
-    double wallMs = duration<double, milli>(steady_clock::now() - t0).count();
-    double parallelism = (double) (processCpuNs() - cpuBefore) / 1e6 / wallMs;
-    map<int, ThreadInfo> after = snapshotThreads();
-    mkl_free(x);
-    mkl_free(y);
+    auto checkStart = steady_clock::now();
 
-    printf("Самопроверка MKL: 30 x vdErf(%ld) за %.0f ms, параллелизм %.2f\n", n, wallMs, parallelism);
+    promise<void> done;
+    future<void> finished = done.get_future();
+    arena.enqueue([&] {
+        for (const CheckCase& c : cases) {
+            Job* job = makeJob(c.type, c.size);
+            long n = job->getScaledSize();
+            job->executeRange(0, n, 0);                          // прогрев
+
+            double singleMs = 0.0;
+            {
+                tbb::task_arena single(1, 1);                    // MKL получит ровно 1 поток
+                single.execute([&] {
+                    auto t0 = steady_clock::now();
+                    for (int i = 0; i < calls; i++) job->executeRange(0, n, i);
+                    singleMs = duration<double, milli>(steady_clock::now() - t0).count();
+                });
+            }
+
+            double arenaMs = 0.0;
+            tbb::this_task_arena::isolate([&] {
+                auto t0 = steady_clock::now();
+                for (int i = 0; i < calls; i++) job->executeRange(0, n, i);
+                arenaMs = duration<double, milli>(steady_clock::now() - t0).count();
+            });
+
+            double speedup = arenaMs > 0 ? singleMs / arenaMs : 0.0;
+            bool isVml = string(c.type) == "ERF" || string(c.type) == "TGAMMA" ||
+                         string(c.type) == "POW" || string(c.type) == "SQRTX";
+            if (isVml && speedup < 1.5) vmlParallel = false;
+            printf("  %-6s n=%-9ld 1 поток %7.0f ms | арена %7.0f ms | ускорение %.2f\n",
+                   c.type, n, singleMs, arenaMs, speedup);
+            delete job;
+        }
+        done.set_value();
+    });
+    finished.wait();
+
+    double wallMs = duration<double, milli>(steady_clock::now() - checkStart).count();
+    map<int, ThreadInfo> after = snapshotThreads();
+
+    if (!vmlParallel) {
+        printf("  <<< ВНИМАНИЕ: VML-функции почти не ускоряются — похоже, TBB-слой MKL их не параллелит\n");
+    }
+
+    printf("Потоки процесса:\n");
     bool ok = true;
     int active = 0;
     set<int> activeCores;
     for (const auto& [tid, info] : after) {
         auto it = before.find(tid);
         long long delta = info.cpuNs - (it != before.end() ? it->second.cpuNs : 0);
-        bool isActive = delta > wallMs * 1e6 * 0.05;   // >5% времени прогрева
+        bool isActive = delta > wallMs * 1e6 * 0.05;            // >5% времени самопроверки
         string problem;
-        if (coreIndex(info.boundCore) < 0) {
-            problem = "не прибит к счётному ядру";
+        if (isActive && coreIndex(info.boundCore) < 0) {
+            problem = "считает не на счётном ядре";
         } else if (isActive && activeCores.count(info.boundCore)) {
             problem = "ядро уже занято другим активным потоком";
         }
         if (isActive) { active++; activeCores.insert(info.boundCore); }
-        printf("  поток %d: привязка=[%s] последний_CPU=%d CPU_за_прогрев=%.0f ms%s%s\n",
+        printf("  поток %d: привязка=[%s] последний_CPU=%d CPU_за_проверку=%.0f ms%s%s\n",
                tid, info.affinity.c_str(), info.lastCpu, delta / 1e6,
                isActive ? " (активен)" : "",
                problem.empty() ? "" : ("   <<< ОШИБКА: " + problem).c_str());
         if (!problem.empty()) ok = false;
     }
     printf("  => активных потоков: %d из %d%s\n", active, N_CORES,
-           active < 2 ? "   <<< ВНИМАНИЕ: MKL не распараллеливает вызов" : "");
+           active != N_CORES ? "   <<< ВНИМАНИЕ: ожидалось ровно 4" : "");
     return ok;
 }
 
@@ -381,73 +454,66 @@ int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IOLBF, 0);            // построчно: лог виден через tail -f
 
     if (argc < 3) {
-        cerr << "usage: " << argv[0] << " <папка_с_проектами> <файл_результатов> [--no-dynamic] [--no-checks]\n"
-             << "  Запускать через run.sh: он выставляет OMP_PLACES/OMP_PROC_BIND.\n"
-             << "  --no-dynamic: mkl_set_dynamic(0) — MKL обязан брать все потоки на каждый вызов\n"
-             << "                (по умолчанию MKL сам решает, сколько потоков брать)\n"
-             << "  --no-checks:  не прерывать запуск при ошибках окружения/привязки\n";
+        cerr << "usage: " << argv[0] << " <папка_с_проектами> <файл_результатов> [--no-checks]\n"
+             << "  Параллельность между работами — oneTBB, внутри работы — oneMKL (TBB-слой).\n"
+             << "  --no-checks: не прерывать запуск при ошибках слоя MKL / привязки потоков\n";
         return 1;
     }
     string projectsDir = argv[1];
     string outputPath = argv[2];
-    bool noDynamic = false, noChecks = false;
+    bool noChecks = false;
     for (int a = 3; a < argc; a++) {
         string arg = argv[a];
-        if (arg == "--no-dynamic") noDynamic = true;
-        else if (arg == "--no-checks") noChecks = true;
+        if (arg == "--no-checks") noChecks = true;
         else { cerr << "Неизвестный аргумент: " << arg << "\n"; return 1; }
     }
 
-    printf("BUILD: распараллеливание внутри работы — oneMKL (OpenMP), oneTBB однопоточный (%s %s)\n",
+    printf("BUILD: между работами — oneTBB flow graph, внутри работы — oneMKL (TBB-слой), общая арена (%s %s)\n",
            __DATE__, __TIME__);
-
-    // --- окружение OpenMP ---
-    const char* envNames[] = {"OMP_NUM_THREADS", "MKL_NUM_THREADS", "OMP_PLACES", "OMP_PROC_BIND",
-                              "MKL_DYNAMIC", "OMP_WAIT_POLICY", "KMP_AFFINITY", "GOMP_CPU_AFFINITY"};
-    for (const char* name : envNames) {
-        const char* value = getenv(name);
-        printf("  %s=%s\n", name, value ? value : "(не задано)");
-    }
-    if (!getenv("OMP_PLACES") || !getenv("OMP_PROC_BIND")) {
-        printf("!!! OMP_PLACES / OMP_PROC_BIND не заданы — потоки MKL не будут прибиты к ядрам. "
-               "Запускайте через run.sh.\n");
-        if (!noChecks) return 3;
-    }
 
     // --- какой слой MKL загружен ---
     set<string> libs = loadedRuntimeLibs();
     printf("Загруженные библиотеки:");
-    bool threadedLayer = false, sequentialLayer = false;
+    bool tbbLayer = false, otherLayer = false;
     for (const string& lib : libs) {
         printf(" %s", lib.c_str());
-        if (lib.find("libmkl_gnu_thread") == 0 || lib.find("libmkl_intel_thread") == 0) threadedLayer = true;
-        if (lib.find("libmkl_sequential") == 0) sequentialLayer = true;
+        if (lib.find("libmkl_tbb_thread") == 0) tbbLayer = true;
+        if (lib.find("libmkl_sequential") == 0 || lib.find("libmkl_gnu_thread") == 0 ||
+            lib.find("libmkl_intel_thread") == 0) otherLayer = true;
     }
     printf("\n");
-    if (!threadedLayer || sequentialLayer) {
-        printf("!!! Не загружен многопоточный OpenMP-слой MKL (или загружен sequential) — "
-               "MKL не будет параллелить. Проверьте compile-def.sh.\n");
+    if (!tbbLayer || otherLayer) {
+        printf("!!! MKL собран не с TBB-слоем (libmkl_tbb_thread) — нарезка вызовов MKL не будет "
+               "делить воркеры с графом. Проверьте compile-def.sh.\n");
         if (!noChecks) return 4;
     }
 
-    // Главный поток — мастер OpenMP-команды: он считает наравне с потоками MKL,
-    // поэтому сидит на счётном ядре 0 (первое место в OMP_PLACES).
-    pinThisThreadTo(CORE_NUMBERS[0]);
+    // Счётные ядра + одно ядро сокета 1 под главный поток. Маска шире на одно ядро,
+    // чтобы главный поток не отнимал счётное ядро, пока ждёт завершения графа.
+    cpu_set_t processMask;
+    CPU_ZERO(&processMask);
+    for (int i = 0; i < N_CORES; i++) CPU_SET(CORE_NUMBERS[i], &processMask);
+    CPU_SET(ORCHESTRATOR_CORE, &processMask);
+    if (sched_setaffinity(0, sizeof(processMask), &processMask) < 0) {
+        cerr << "Не удалось задать маску процесса\n";
+    }
+    pinThisThreadTo(ORCHESTRATOR_CORE);
 
-    // oneTBB строго однопоточный: воркеров нет, арена на один слот под главный поток.
-    tbb::global_control control(tbb::global_control::max_allowed_parallelism, 1);
-    tbb::task_arena arena(1, 1);
+    // Как в tbb-parallel-runner: N_CORES+1 слот (резервный слот под внешний поток
+    // остаётся пустым), рабочих потоков получается ровно N_CORES.
+    tbb::global_control control(tbb::global_control::max_allowed_parallelism, N_CORES + 2);
+    tbb::task_arena arena(N_CORES + 1);
+    PinningObserver observer(arena);
 
-    if (noDynamic) MKL_Set_Dynamic(0);
     char version[256] = {0};
     MKL_Get_Version_String(version, sizeof(version));
     printf("%s\n", version);
-    printf("MKL: max_threads=%d dynamic=%d | TBB: max_allowed_parallelism=%zu, слотов арены=%d\n",
-           MKL_Get_Max_Threads(), MKL_Get_Dynamic(),
+    printf("MKL: max_threads=%d | TBB: max_allowed_parallelism=%zu, слотов арены=%d\n",
+           MKL_Get_Max_Threads(),
            tbb::global_control::active_value(tbb::global_control::max_allowed_parallelism),
            arena.max_concurrency());
 
-    if (!selfCheck()) {
+    if (!selfCheck(arena)) {
         printf("!!! Привязка потоков нарушена — замер был бы некорректным.\n");
         if (!noChecks) return 5;
     }
@@ -465,13 +531,13 @@ int main(int argc, char** argv) {
     }
 
     ofstream out(outputPath);
-    out << "# project  avg_makespan_ms (oneMKL параллелит работу, oneTBB однопоточный, "
+    out << "# project  avg_makespan_ms (oneTBB между работами + oneMKL TBB-слой внутри, "
         << ITERATION_COUNT << " прогонов)\n";
 
     for (const string& name : names) {
         Project project = parseProject(projectsDir + "/" + name, name);
         cout << "=== Выполняется проект: " << name << " (" << project.jobs.size()
-             << " работ, " << project.deps.size() << " зависимостей; работы по одной, параллелит MKL) ===" << endl;
+             << " работ, " << project.deps.size() << " зависимостей; между работами — TBB, внутри — MKL) ===" << endl;
 
         double sum = 0.0;
         for (int iteration = 0; iteration < ITERATION_COUNT; iteration++) {
