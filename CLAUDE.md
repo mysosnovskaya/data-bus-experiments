@@ -34,6 +34,10 @@ cd tbb-parallel-runner && bash compile-def.sh
 cd tbb-mkl-runner && bash compile-def.sh
 bash run.sh <projects_dir> <results_file> > run.log
 
+# "Natural" OpenMP parallelization (omp task per job, taskloop over data, MKL sequential), g++ -fopenmp
+cd openmp-parallel-runner && bash compile-def.sh
+bash run.sh <projects_dir> <results_file> > run.log
+
 # Co-run slowdown measurement for job mixes
 cd config-runner && bash compile-def.sh
 ./a.out --jobs "COPY:60:2,XPY:48:2"      # TYPE:SIZE:CORES,...
