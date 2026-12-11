@@ -1,0 +1,23 @@
+# project  avg_makespan_ms (oneTBB, 1 прогонов)
+ml_two_chain_17.txt 858043
+ml_two_chain_18.txt 822346
+ml_two_chain_19.txt 838038
+ml_two_chain_2.txt 1022930
+ml_two_chain_20.txt 969527
+ml_two_chain_21.txt 975319
+ml_two_chain_22.txt 973083
+ml_two_chain_23.txt 924289
+ml_two_chain_24.txt 890787
+ml_two_chain_25.txt 981315
+ml_two_chain_26.txt 974393
+ml_two_chain_27.txt 992309
+ml_two_chain_28.txt 994791
+ml_two_chain_29.txt 931351
+ml_two_chain_3.txt 958164
+ml_two_chain_30.txt 883565
+ml_two_chain_4.txt 940716
+ml_two_chain_5.txt 993571
+ml_two_chain_6.txt 932134
+ml_two_chain_7.txt 922045
+ml_two_chain_8.txt 953396
+ml_two_chain_9.txt 903062
