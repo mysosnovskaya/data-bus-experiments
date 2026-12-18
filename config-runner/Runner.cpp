@@ -19,17 +19,13 @@ using namespace std::chrono;
 
 const int iterationCount = 3;
 
-// --- Физические ядра, сгруппированные по die (общий L2 внутри пары) ---
-// dieA = {0,4}, dieB = {1,5} — установлено по /proc/cpuinfo и подтверждено
-// поведением реальных замеров (асимметрия mode=3 в самых первых прогонах).
-vector<int> dieA = {0, 4};
-vector<int> dieB = {1, 5};
+constexpr int MAX_CORES = 10;
 
-// SOLO-режим (--jobs с ОДНОЙ работой) сохраняет РОВНО тот порядок, которым
-// собран существующий бейзлайн ("Общая сводка") — {0,1,4,5}. На практике
-// соло-прогоны в run.sh больше не генерируются (бейзлайн берём из старых
-// данных), но путь оставлен рабочим на случай ручной проверки/сверки.
-vector<int> coresSolo = {0, 1, 4, 5};
+// Физические ядра текущего сервера (Linux CPU ID).
+// У каждого ядра свои L1/L2, L3 общий, поэтому конкретная позиция
+// внутри этого множества не важна — важно только, что разным потокам
+// выдаются разные физические ядра.
+static vector<int> coresNumbers = {10, 11, 12, 13, 14, 15, 16, 17, 18, 19};
 
 struct WorkSpec {
     string type;
@@ -67,36 +63,18 @@ int subSize(const string& type, int size, int cores) {
 // см. main().
 // ============================================================================
 vector<vector<int>> assignMixCores(const vector<WorkSpec>& specs, mt19937& rng) {
-    vector<int> poolA = dieA;
-    vector<int> poolB = dieB;
-    std::shuffle(poolA.begin(), poolA.end(), rng);
-    std::shuffle(poolB.begin(), poolB.end(), rng);
+    vector<int> pool = coresNumbers;
+    std::shuffle(pool.begin(), pool.end(), rng);
 
     vector<int> order(specs.size());
     iota(order.begin(), order.end(), 0);
     std::shuffle(order.begin(), order.end(), rng);
 
     vector<vector<int>> result(specs.size());
-    size_t ai = 0, bi = 0;
-
-    // Шаг 1: РОВНО 2-ядерные работы — гарантированно оба ядра с die-пары.
+    size_t pos = 0;
     for (int idx : order) {
-        if (specs[idx].cores == 2 && ai == 0) {
-            result[idx] = { poolA[ai++], poolA[ai++] };
-        }
-    }
-
-    // Шаг 2: всё оставшееся — общий пул, перемешанный ещё раз.
-    vector<int> rest;
-    while (ai < poolA.size()) rest.push_back(poolA[ai++]);
-    while (bi < poolB.size()) rest.push_back(poolB[bi++]);
-    std::shuffle(rest.begin(), rest.end(), rng);
-
-    size_t ri = 0;
-    for (int idx : order) {
-        if (!result[idx].empty()) continue;
         for (int c = 0; c < specs[idx].cores; c++) {
-            result[idx].push_back(rest[ri++]);
+            result[idx].push_back(pool[pos++]);
         }
     }
     return result;
@@ -204,8 +182,8 @@ int main(int argc, char* argv[]) {
 
     int totalCores = 0;
     for (auto& w : specs) totalCores += w.cores;
-    if (totalCores > 4) {
-        cerr << "ERROR: total cores " << totalCores << " > 4" << endl;
+    if (totalCores > MAX_CORES) {
+    cerr << "ERROR: total cores " << totalCores << " > " << MAX_CORES << endl;
         return 2;
     }
     if (specs.empty()) {
@@ -229,7 +207,7 @@ int main(int argc, char* argv[]) {
         int cursor = 0;
         for (size_t s = 0; s < specs.size(); s++) {
             for (int c = 0; c < specs[s].cores; c++) {
-                jobCores[s].push_back(coresSolo[cursor % coresSolo.size()]);
+                jobCores[s].push_back(coresNumbers[cursor % coresNumbers.size()]);
                 cursor++;
             }
         }
